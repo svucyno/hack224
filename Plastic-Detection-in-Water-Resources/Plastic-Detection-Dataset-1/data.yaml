@@ -1,0 +1,12 @@
+names:
+- plastic
+nc: 1
+roboflow:
+  license: CC BY 4.0
+  project: plastics-detection-all-files
+  url: https://universe.roboflow.com/digital-image-processing-k3cbl/plastics-detection-all-files/dataset/1
+  version: 1
+  workspace: digital-image-processing-k3cbl
+test: ../test/images
+train: ../train/images
+val: ../valid/images
