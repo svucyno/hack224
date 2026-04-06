@@ -3,6 +3,58 @@
  */
 
 import { rewardAssignedWorkersFromMissionNotes } from "@/lib/worker-store";
+import type { BoundingBox } from "@/lib/citizen-store";
+
+/** Simulated AI analysis result for worker-uploaded photos */
+export type WorkerImageAnalysis = {
+  plasticDetected: boolean;
+  severityPercent: number;
+  severity: NgoSeverity;
+  boxes: BoundingBox[];
+};
+
+/** Simulates AI plastic detection on worker-uploaded images.
+ * In production, this would call an ML model API.
+ */
+export function simulateWorkerImageAnalysis(imageUrl: string): WorkerImageAnalysis {
+  // Seed random based on image URL length + current minute for deterministic-ish demo behavior
+  const seed = imageUrl.length + new Date().getMinutes();
+  const pseudoRandom = Math.sin(seed) * 10000 - Math.floor(Math.sin(seed) * 10000);
+  
+  // For demo: generate varied results based on the pseudo-random value
+  const plasticDetected = pseudoRandom > 0.3; // 70% chance of detecting plastic
+  
+  let severityPercent: number;
+  if (plasticDetected) {
+    // If plastic detected, severity is 20-90%
+    severityPercent = Math.floor(20 + (pseudoRandom * 70));
+  } else {
+    // No plastic = low severity (0-15%)
+    severityPercent = Math.floor(pseudoRandom * 15);
+  }
+  
+  // Map percent to severity tier
+  let severity: NgoSeverity;
+  if (severityPercent < 33) severity = "low";
+  else if (severityPercent < 66) severity = "medium";
+  else severity = "high";
+  
+  // Generate 1-3 bounding boxes for detected plastic
+  const boxes: BoundingBox[] = [];
+  if (plasticDetected) {
+    const boxCount = 1 + Math.floor(pseudoRandom * 3); // 1-3 boxes
+    for (let i = 0; i < boxCount; i++) {
+      boxes.push({
+        x: 0.1 + (pseudoRandom * 0.6) + (i * 0.1),
+        y: 0.1 + (pseudoRandom * 0.5),
+        w: 0.15 + (pseudoRandom * 0.2),
+        h: 0.15 + (pseudoRandom * 0.2),
+      });
+    }
+  }
+  
+  return { plasticDetected, severityPercent, severity, boxes };
+}
 
 export type NgoMissionStatus = "assigned" | "in_progress" | "pending_verification" | "completed" | "deferred";
 export type NgoSeverity = "low" | "medium" | "high";
@@ -25,6 +77,23 @@ export type NgoMission = {
   /** After-cleanup photo (data URL or https) — required before authority can verify and release rewards. */
   completionProofImageUrl?: string;
   completionProofSubmittedAt?: string;
+  /** Worker-submitted before/after photos (data URL or https) — reviewed separately in authority. */
+  workerBeforeImageUrl?: string;
+  workerBeforeSubmittedAt?: string;
+  workerBeforeReviewStatus?: "pending" | "approved" | "rejected";
+  /** AI analysis of worker before photo */
+  workerBeforePlasticDetected?: boolean;
+  workerBeforeSeverityPercent?: number;
+  workerBeforeSeverity?: NgoSeverity;
+  workerBeforeBoxes?: BoundingBox[];
+  workerAfterImageUrl?: string;
+  workerAfterSubmittedAt?: string;
+  workerAfterReviewStatus?: "pending" | "approved" | "rejected";
+  /** AI analysis of worker after photo */
+  workerAfterPlasticDetected?: boolean;
+  workerAfterSeverityPercent?: number;
+  workerAfterSeverity?: NgoSeverity;
+  workerAfterBoxes?: BoundingBox[];
 };
 
 export type NgoAlert = {
@@ -352,7 +421,7 @@ export function submitMissionCompletionProof(id: string, imageUrl: string): { ok
     m.id === id
       ? {
           ...m,
-          status: "pending_verification",
+          status: "pending_verification" as const,
           completionProofImageUrl: url,
           completionProofSubmittedAt: at,
         }
@@ -374,7 +443,7 @@ export function reviewMissionCompletionProof(id: string, decision: "approve" | "
       m.id === id
         ? {
             ...m,
-            status: "in_progress",
+            status: "in_progress" as const,
             completionProofImageUrl: undefined,
             completionProofSubmittedAt: undefined,
           }
@@ -384,7 +453,7 @@ export function reviewMissionCompletionProof(id: string, decision: "approve" | "
     return;
   }
 
-  const nextMissions = w.missions.map((m) => (m.id === id ? { ...m, status: "completed" } : m));
+  const nextMissions = w.missions.map((m) => (m.id === id ? { ...m, status: "completed" as const } : m));
   let nextW: Workspace = { ...w, missions: nextMissions };
   if (prev.source === "citizen_report") {
     nextW = addNgoPartnerPoints(nextW, 55, `Verified cleanup — ${prev.title.slice(0, 60)} (+55)`);
@@ -395,6 +464,95 @@ export function reviewMissionCompletionProof(id: string, decision: "approve" | "
 
 export function getMissionsAwaitingProofVerification(): NgoMission[] {
   return getNgoMissions().filter((m) => m.status === "pending_verification");
+}
+
+export function getMissionsAwaitingWorkerProofReview(): NgoMission[] {
+  return getNgoMissions().filter(
+    (m) =>
+      m.workerBeforeReviewStatus === "pending" ||
+      m.workerAfterReviewStatus === "pending",
+  );
+}
+
+function allowWorkerUploadStatus(status: NgoMissionStatus): boolean {
+  return status === "assigned" || status === "in_progress" || status === "pending_verification";
+}
+
+export function submitWorkerMissionProof(
+  id: string,
+  kind: "before" | "after",
+  imageUrl: string,
+): { ok: boolean; reason?: string } {
+  const url = imageUrl.trim();
+  if (!url) return { ok: false, reason: "empty" };
+  const w = load();
+  const prev = w.missions.find((m) => m.id === id);
+  if (!prev) return { ok: false, reason: "not_found" };
+  if (!allowWorkerUploadStatus(prev.status)) return { ok: false, reason: "bad_status" };
+  const at = new Date().toISOString();
+  
+  // Run AI analysis on the uploaded image
+  const analysis = simulateWorkerImageAnalysis(url);
+
+  const nextMissions = w.missions.map((m) => {
+    if (m.id !== id) return m;
+    if (kind === "before") {
+      return {
+        ...m,
+        workerBeforeImageUrl: url,
+        workerBeforeSubmittedAt: at,
+        workerBeforeReviewStatus: "pending" as const,
+        workerBeforePlasticDetected: analysis.plasticDetected,
+        workerBeforeSeverityPercent: analysis.severityPercent,
+        workerBeforeSeverity: analysis.severity,
+        workerBeforeBoxes: analysis.boxes,
+      };
+    }
+    return {
+      ...m,
+      workerAfterImageUrl: url,
+      workerAfterSubmittedAt: at,
+      workerAfterReviewStatus: "pending" as const,
+      workerAfterPlasticDetected: analysis.plasticDetected,
+      workerAfterSeverityPercent: analysis.severityPercent,
+      workerAfterSeverity: analysis.severity,
+      workerAfterBoxes: analysis.boxes,
+    };
+  });
+
+  save({ ...w, missions: nextMissions });
+  return { ok: true };
+}
+
+export function reviewWorkerMissionProof(
+  id: string,
+  kind: "before" | "after",
+  decision: "approve" | "reject",
+): void {
+  const w = load();
+  const prev = w.missions.find((m) => m.id === id);
+  if (!prev) return;
+
+  if (kind === "before") {
+    if (prev.workerBeforeReviewStatus !== "pending") return;
+    if (!prev.workerBeforeImageUrl?.trim()) return;
+    const nextMissions = w.missions.map((m) =>
+      m.id === id
+        ? { ...m, workerBeforeReviewStatus: decision === "approve" ? ("approved" as const) : ("rejected" as const) }
+        : m,
+    );
+    save({ ...w, missions: nextMissions });
+    return;
+  }
+
+  if (prev.workerAfterReviewStatus !== "pending") return;
+  if (!prev.workerAfterImageUrl?.trim()) return;
+  const nextMissions = w.missions.map((m) =>
+    m.id === id
+      ? { ...m, workerAfterReviewStatus: decision === "approve" ? ("approved" as const) : ("rejected" as const) }
+      : m,
+  );
+  save({ ...w, missions: nextMissions });
 }
 
 /** Append a mission (e.g. created when an NGO accepts a citizen report). */

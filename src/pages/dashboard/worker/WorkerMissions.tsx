@@ -1,9 +1,14 @@
 import { getSession } from "@/lib/session";
 import { getWorkerSelfView } from "@/lib/worker-store";
-import { getMissionsForWorkerRegion, type NgoMission } from "@/lib/ngo-store";
+import { useState } from "react";
+import { Camera, Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import { getMissionsForWorkerRegion, submitWorkerMissionProof, type NgoMission } from "@/lib/ngo-store";
 import { useWorkerVersion } from "@/hooks/useWorkerVersion";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
 function statusDisplay(status: NgoMission["status"]): string {
@@ -28,6 +33,34 @@ export default function WorkerMissions() {
   const session = getSession();
   const { profile } = getWorkerSelfView(session?.identifier ?? "");
   const missions = getMissionsForWorkerRegion(profile.region);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const handleFile = (m: NgoMission, kind: "before" | "after", file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please choose an image file.");
+      return;
+    }
+    const key = `${m.id}-${kind}`;
+    setBusyKey(key);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = typeof reader.result === "string" ? reader.result : "";
+      const res = submitWorkerMissionProof(m.id, kind, url);
+      setBusyKey(null);
+      if (!res.ok) {
+        if (res.reason === "bad_status") toast.error("Upload is available only when the mission is open.");
+        else toast.error("Could not submit the photo.");
+        return;
+      }
+      toast.success(`Photo submitted — awaiting authority review (${kind}).`);
+    };
+    reader.onerror = () => {
+      setBusyKey(null);
+      toast.error("Could not read the image.");
+    };
+    reader.readAsDataURL(file);
+  };
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-8">
@@ -60,6 +93,88 @@ export default function WorkerMissions() {
                 )}
               </div>
               {m.notes && <p className="text-muted-foreground">{m.notes}</p>}
+
+              <div className="grid gap-3 pt-2">
+                <div className="rounded-xl border border-dashed border-primary/35 bg-primary/[0.04] p-4 space-y-3">
+                  <div className="flex items-start gap-2">
+                    <Camera className="h-5 w-5 text-primary shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-sm font-medium text-foreground">Upload field evidence</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Submit before/after photos. Your uploads will be reflected in the authority portal for approval.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor={`worker-before-${m.id}`} className="text-xs text-muted-foreground">
+                        Before photo
+                      </Label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id={`worker-before-${m.id}`}
+                          type="file"
+                          accept="image/*"
+                          disabled={busyKey === `${m.id}-before`}
+                          className="cursor-pointer rounded-xl"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] ?? null;
+                            handleFile(m, "before", f);
+                            e.target.value = "";
+                          }}
+                        />
+                        {busyKey === `${m.id}-before` && <Loader2 className="h-5 w-5 animate-spin text-muted-foreground shrink-0" />}
+                      </div>
+                      {m.workerBeforeImageUrl && (
+                        <div className="rounded-xl border border-border/70 bg-muted/20 p-2 space-y-2">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            Status: {m.workerBeforeReviewStatus ?? "pending"}
+                          </p>
+                          <img
+                            src={m.workerBeforeImageUrl}
+                            alt=""
+                            className="w-full max-h-40 object-contain rounded-lg border border-border/60 bg-background"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label htmlFor={`worker-after-${m.id}`} className="text-xs text-muted-foreground">
+                        After photo
+                      </Label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id={`worker-after-${m.id}`}
+                          type="file"
+                          accept="image/*"
+                          disabled={busyKey === `${m.id}-after`}
+                          className="cursor-pointer rounded-xl"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] ?? null;
+                            handleFile(m, "after", f);
+                            e.target.value = "";
+                          }}
+                        />
+                        {busyKey === `${m.id}-after` && <Loader2 className="h-5 w-5 animate-spin text-muted-foreground shrink-0" />}
+                      </div>
+                      {m.workerAfterImageUrl && (
+                        <div className="rounded-xl border border-border/70 bg-muted/20 p-2 space-y-2">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            Status: {m.workerAfterReviewStatus ?? "pending"}
+                          </p>
+                          <img
+                            src={m.workerAfterImageUrl}
+                            alt=""
+                            className="w-full max-h-40 object-contain rounded-lg border border-border/60 bg-background"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
             </CardContent>
           </Card>
         ))}
